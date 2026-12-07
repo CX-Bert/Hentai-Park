@@ -45,7 +45,7 @@ pub fn open_host_game_offers(
     }
     let rows = offers(payload(&entries)?)?;
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
-    let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
+    let host = RouteHost::open(None, cache_directory, sessions, proxy, system_roots)?;
     Ok(Arc::new(HostGameOffers {
         source,
         work,

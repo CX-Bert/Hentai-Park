@@ -44,6 +44,17 @@ impl SiteDocumentSession {
             .finish_verification(&url, &cookies, &user_agent)
             .map_err(|_| SourceFailure::Unavailable)
     }
+    pub fn import_manual(
+        &self,
+        address: String,
+        cookie_header: String,
+        user_agent: Option<String>,
+    ) -> Result<()> {
+        let url = url::Url::parse(&address).map_err(|_| SourceFailure::Unsupported)?;
+        self.0
+            .import_manual(&url, &cookie_header, user_agent.as_deref())
+            .map_err(|_| SourceFailure::Unavailable)
+    }
     pub fn finish_login(&self,address:String,cookies:Vec<String>)->Result<()> {
         let url=url::Url::parse(&address).map_err(|_|SourceFailure::Unsupported)?;
         self.0.finish_login(&url,&cookies).map_err(|_|SourceFailure::Unavailable)

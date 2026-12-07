@@ -178,6 +178,7 @@ impl SourceService {
     }
 }
 struct RouteHost {
+    root: Option<PathBuf>,
     cache: PathBuf,
     sessions: Arc<Sessions>,
     transport: Arc<Transport>,
@@ -229,7 +230,7 @@ fn open_source_service(
     park_domain::install_crash_diagnostics();
     let root = PathBuf::from(support).join("park");
     let sessions = Arc::new(Sessions::new(&root));
-    let routes = RouteHost::open(cache_directory, sessions.clone(), proxy, system_roots)?;
+    let routes = RouteHost::open(Some(root.clone()), cache_directory, sessions.clone(), proxy, system_roots)?;
     let catalog = match browser {
         Some(browser) => SourceCatalog::new_with_browser(
             &root,
@@ -348,7 +349,7 @@ fn offline_route(file: crate::BundleFile, request: &Request) -> Result<Arc<Playb
 }
 
 impl RouteHost {
-    fn open(cache: String, sessions: Arc<Sessions>, proxy: String, system_roots: Vec<Vec<u8>>) -> Result<Arc<Self>> {
+    fn open(root: Option<PathBuf>, cache: String, sessions: Arc<Sessions>, proxy: String, system_roots: Vec<Vec<u8>>) -> Result<Arc<Self>> {
         let proxy = if proxy.trim().is_empty() {
             None
         } else {
@@ -362,7 +363,25 @@ impl RouteHost {
         let transport =
             Arc::new(Transport::with_system_trust(proxy, system_roots).map_err(|_| SourceFailure::Unavailable)?);
         let runtime = playback_runtime()?;
-        Ok(Arc::new(Self { cache: cache.into(), sessions, transport, runtime }))
+        Ok(Arc::new(Self { root, cache: cache.into(), sessions, transport, runtime }))
+    }
+
+    pub(super) fn media_session(&self, source: &str) -> Result<park_net::Session> {
+        let mut session = self
+            .sessions
+            .partition(source, Purpose::Media)
+            .map_err(|_| SourceFailure::Storage)?;
+        if let Ok(source_session) = self.sessions.partition(source, Purpose::Source) {
+            session = session.with_media_cookie_source(&source_session);
+        }
+        if let Some(root) = &self.root {
+            if let Ok(state) = park_runtime::SourceState::open(root, source) {
+                if let Ok(headers) = park_runtime::site_headers(&state.snapshot()["settings"]) {
+                    session = session.with_request_headers(headers);
+                }
+            }
+        }
+        Ok(session)
     }
 
     fn lines(self: &Arc<Self>, source: String, manifest: &serde_json::Value,
@@ -375,10 +394,7 @@ impl RouteHost {
             let line = VideoSource::from_plugin(manifest, entry)
                 .map_err(|_| SourceFailure::Unsupported)?;
             if line.hls {
-                let session = self
-                    .sessions
-                    .partition(&source, Purpose::Media)
-                    .map_err(|_| SourceFailure::Storage)?;
+                let session = self.media_session(&source)?;
                 let hls =
                     park_media::hls::HlsClient::new(self.transport.clone(), session, line)?;
                 grant.extend(
@@ -423,11 +439,7 @@ impl VideoLines {
             .get(usize::try_from(index).map_err(|_| SourceFailure::Unavailable)?)
             .ok_or(SourceFailure::Unavailable)?
             .clone();
-        let session = self
-            .host
-            .sessions
-            .partition(&self.owner, Purpose::Media)
-            .map_err(|_| SourceFailure::Storage)?;
+        let session = self.host.media_session(&self.owner)?;
         let token = request.cancelled.child_token();
         let inner = if grant.hls {
             let client = Arc::new(park_media::hls::HlsClient::new(

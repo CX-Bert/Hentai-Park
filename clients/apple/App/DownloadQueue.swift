@@ -11,6 +11,18 @@ import UniformTypeIdentifiers
   let recordings = BroadcastRecorder()
   @Published private(set) var revision = 0
   @Published private(set) var failed = false
+  @Published private(set) var activeDownloading = false
+  @Published private(set) var suspendedInBackground = false
+  #if os(iOS)
+  @Published var keepScreenAwake: Bool = UserDefaults.standard.object(forKey: "park.download.keepAwake") as? Bool ?? true {
+    didSet {
+      UserDefaults.standard.set(keepScreenAwake, forKey: "park.download.keepAwake")
+      updateKeepAwake()
+    }
+  }
+  private var holdingIdleTimer = false
+  private var previousIdleTimer = false
+  #endif
   private var windows = Set<UUID>()
   private var monitor: NWPathMonitor?
   private var wifi: Bool?
@@ -49,15 +61,23 @@ import UniformTypeIdentifiers
     wifi = nil
     requested = false
     worker?.cancel()
+    activeDownloading = false
+    #if os(iOS)
+    updateKeepAwake()
+    #endif
   }
 
   func transition(_ phase: ScenePhase) {
     if phase == .active {
       foreground = true
+      #if os(iOS)
+      updateKeepAwake()
+      #endif
       refresh()
     } else if phase == .background {
       foreground = false
       #if os(iOS)
+        updateKeepAwake()
         if allowance == .invalid { worker?.cancel() }
       #endif
     }
@@ -147,10 +167,16 @@ import UniformTypeIdentifiers
       let library = InstalledSources.library else { return }
     requested = false
     failed = false
+    suspendedInBackground = false
+    activeDownloading = true
     #if os(iOS)
+      updateKeepAwake()
       allowance = UIApplication.shared.beginBackgroundTask(withName: "Download") { [weak self] in
-        self?.worker?.cancel()
-        self?.endAllowance()
+        Task { @MainActor [weak self] in
+          self?.suspendedInBackground = true
+          self?.worker?.cancel()
+          self?.endAllowance()
+        }
       }
     #endif
     worker = Task {
@@ -168,8 +194,10 @@ import UniformTypeIdentifiers
       queueChanges = nil
       session = nil
       worker = nil
+      activeDownloading = false
       #if os(iOS)
         endAllowance()
+        updateKeepAwake()
       #endif
       startIfNeeded()
     }
@@ -182,6 +210,18 @@ import UniformTypeIdentifiers
     private func endAllowance() {
       if allowance != .invalid { UIApplication.shared.endBackgroundTask(allowance) }
       allowance = .invalid
+    }
+
+    private func updateKeepAwake() {
+      let shouldHold = keepScreenAwake && foreground && activeDownloading
+      if shouldHold && !holdingIdleTimer {
+        previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        holdingIdleTimer = true
+        UIApplication.shared.isIdleTimerDisabled = true
+      } else if !shouldHold && holdingIdleTimer {
+        holdingIdleTimer = false
+        UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
+      }
     }
   #endif
 }
@@ -291,6 +331,21 @@ import UniformTypeIdentifiers
   let manageCategories: () -> Void
 
   var body: some View {
+    #if os(iOS)
+    Section {
+      Toggle(tr("下载时保持屏幕常亮"), isOn: $queue.keepScreenAwake)
+      if queue.suspendedInBackground {
+        Text(tr("应用切入后台后已被系统挂起下载，支持断点续传，请保持前台并继续。"))
+          .font(.caption)
+          .foregroundStyle(.orange)
+        Button(tr("继续下载")) { queue.refresh() }
+      } else if queue.activeDownloading {
+        Text(tr("正在前台下载中。iOS 切入后台约 30 秒后会被系统挂起，建议保持应用在前台。"))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    #endif
     Section {
       Picker(tr("媒体类型"), selection: $selection.kind) {
         Text(tr("全部")).tag(nil as String?)

@@ -109,6 +109,19 @@ extension View {
     session = nil
   }
 
+  func importManual(url: URL, cookieHeader: String, userAgent: String?) throws {
+    guard read.canReadAgain() else { throw SiteReadError.malformed }
+    let grant = try session ?? read.session(request: Request())
+    guard grant.allows(address: url.absoluteString) else { throw SiteReadError.malformed }
+    session = grant
+    let trimmedUA = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+    try grant.importManual(
+      address: url.absoluteString,
+      cookieHeader: cookieHeader,
+      userAgent: trimmedUA?.isEmpty == false ? trimmedUA : nil
+    )
+  }
+
   func commit() async throws {
     guard let view, !view.isLoading, let url = view.url, let session,
           session.allows(address: url.absoluteString), let host = url.host?.lowercased()
@@ -147,6 +160,14 @@ extension View {
   }
 }
 
+#if os(iOS)
+private let fallbackSafariUserAgent =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"
+#else
+private let fallbackSafariUserAgent =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15"
+#endif
+
 @MainActor private struct SiteVisit: View {
   let visit: SitePrompt.Visit
   let tr: (String) -> String
@@ -161,14 +182,73 @@ extension View {
     _window = StateObject(wrappedValue: VerificationWindow(visit.read))
   }
   @State private var opened = false
+  @State private var manualMode = false
+  @State private var manualCookies = ""
+  @State private var manualUserAgent = ""
   @State private var ready = false
   @State private var failed = false
   var body: some View {
-    VStack {
+    VStack(spacing: 12) {
       if let url = URL(string: visit.read.url()), let host = url.host {
-        Text(host).font(.headline)
-        if opened {
+        HStack {
+          Text(host).font(.headline)
+          Spacer()
+          Button(tr(manualMode ? "返回浏览器验证" : "手动导入 Cookie")) {
+            message = nil
+            manualMode.toggle()
+          }
+          .font(.callout)
+        }
+        if manualMode {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+              Text(tr("若内置浏览器卡在 Cloudflare 验证死循环，可先在系统 Safari 打开原站完成验证，再粘贴 Cookie 与 User-Agent。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+              Text(tr("Cookie 请求头")).font(.subheadline)
+              TextEditor(text: $manualCookies)
+                .font(.system(.callout, design: .monospaced))
+                .frame(minHeight: 110)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+                .disableAutocorrection(true)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+              Text(tr("User-Agent（可选，建议与 Safari 一致）")).font(.subheadline)
+              TextField("Mozilla/5.0 ...", text: $manualUserAgent)
+                .textFieldStyle(.roundedBorder)
+                .disableAutocorrection(true)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+              Button(tr("填入当前设备 Safari UA")) {
+                manualUserAgent = fallbackSafariUserAgent
+              }.font(.callout)
+              if let message { Text(tr(message)).foregroundStyle(.red).font(.callout) }
+              Button(tr("导入并重新读取")) {
+                let cookies = manualCookies.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cookies.isEmpty || !manualUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                  message = "请填写 Cookie 或 User-Agent"
+                  return
+                }
+                committing = true
+                message = nil
+                do {
+                  try window.importManual(url: url, cookieHeader: cookies, userAgent: manualUserAgent)
+                  committing = false
+                  finish(true, true)
+                } catch {
+                  committing = false
+                  message = "导入失败，请检查 Cookie 格式后重试"
+                }
+              }
+              .buttonStyle(.borderedProminent)
+              .disabled(committing)
+            }
+          }
+        } else if opened {
           IsolatedSitePage(policy: .verification(url), verification: window, ready: $ready, failed: $failed)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
           if failed { Text(tr("站点加载失败，请重试")) }
           if let message { Text(tr(message)) }
           let replay = visit.read.canReadAgain()
@@ -181,12 +261,21 @@ extension View {
               catch VerificationState.pending { message = "站点验证暂未完成" }
               catch { message = "站点加载失败，请重试" }
             }
-          }.disabled(!ready || failed || committing)
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(!ready || failed || committing)
         } else {
+          Spacer()
           Button(tr("打开原站")) { opened = true }
+            .buttonStyle(.borderedProminent)
+          Spacer()
         }
       }
       Button(tr("取消")) { finish(false, false) }
-    }.padding()
+    }
+    .padding()
+    #if os(macOS)
+    .frame(minWidth: 460, idealWidth: 560, minHeight: 420, idealHeight: 540)
+    #endif
   }
 }

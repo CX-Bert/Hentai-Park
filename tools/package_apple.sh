@@ -26,7 +26,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$ios/Info.plist")" =
 test "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:0' "$ios/Info.plist")" -eq 1
 test "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:1' "$ios/Info.plist")" -eq 2
 ditto "$ios" "$out/apple-payload/Payload/HentaiPark.app"
-ditto -c -k --keepParent "$out/apple-payload/Payload" "$out/distribution/$prefix-ios-arm64-unsigned.ipa"
+ditto -c -k --keepParent "$out/apple-payload/Payload" "$out/distribution/鸡你太美.ipa"
 
 build_app macOS ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 mac="$derived/Build/Products/Release/HentaiPark.app"

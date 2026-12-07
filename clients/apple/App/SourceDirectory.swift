@@ -241,18 +241,20 @@ enum InstalledSources {
     VStack(alignment: .leading) {
       HStack {
         Button(tr("返回"), action: back)
-        Text(tr("站点管理")).font(.headline)
+        Text(tr("站点管理")).font(.headline).lineLimit(1)
         Spacer()
-        Button(tr("恢复站点默认顺序")) { confirm = true }.disabled(measuring)
+        Button(tr("恢复站点默认顺序")) { confirm = true }.disabled(measuring).lineLimit(1)
       }.padding()
-      Button(tr("分类顺序")) { categories = true }
-      if measuring {
-        Button(tr("取消探测")) { measuring = false }
-        ProgressView()
-      } else {
-        Button(tr("测速并自动排序")) { measuring = true }.disabled(rows.isEmpty)
-        if displayOrder.measured { Button(tr("恢复原显示顺序")) { displayOrder.clear() } }
-      }
+      HStack {
+        Button(tr("分类顺序")) { categories = true }
+        if measuring {
+          Button(tr("取消探测")) { measuring = false }
+          ProgressView()
+        } else {
+          Button(tr("测速并自动排序")) { measuring = true }.disabled(rows.isEmpty)
+          if displayOrder.measured { Button(tr("恢复原显示顺序")) { displayOrder.clear() } }
+        }
+      }.padding(.horizontal)
       if failed { Button(tr("重试")) { Task { await update {} } }.padding(.horizontal) }
       if busy { ProgressView() }
       List(Array(rows.enumerated()), id: \.element.id) { index, row in
@@ -460,15 +462,16 @@ enum InstalledSources {
         ) { selected = nil; randomTarget = nil }.id(target) }
       } else {
         VStack(alignment: .leading) {
-          HStack {
+          HStack(spacing: 10) {
             Button(tr("返回"), action: close)
-            Text(site.name ?? site.key).font(.headline)
+            Text(site.name ?? site.key).font(.headline).lineLimit(1).layoutPriority(-1)
+            Spacer(minLength: 4)
             TranslationControls(page: translationPage, tr: tr)
-            if catalog?.hasSettings == true { Button(tr("站点设置")) { showLogin = true } }
+            if catalog?.hasSettings == true || problem != nil { Button(tr("站点设置")) { showLogin = true }.lineLimit(1) }
             if site.album, catalog != nil, startingLink == nil, searching || feed != nil {
-              Button(tr("相册")) { openAlbum() }
+              Button(tr("相册")) { openAlbum() }.lineLimit(1)
             }
-          }.padding(.horizontal)
+          }.padding(.horizontal).padding(.top, 4)
           if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
             HStack {
               TextField(tr("搜索"), text: $input).onSubmit(submit)
@@ -476,45 +479,47 @@ enum InstalledSources {
               Button(tr("搜索"), action: submit)
             }.padding(.horizontal)
           }
-          HStack {
-            if !searching, let catalog, catalog.feeds.count > 1 {
-              Menu {
-                ForEach(catalog.feeds) { channel in
-                  Button(catalog.localized(channel.label ?? channel.key)) {
-                    guard channel.key != feed else { return }
-                    chosenFeed = channel.key
-                    restartResults()
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+              if !searching, let catalog, catalog.feeds.count > 1 {
+                Menu {
+                  ForEach(catalog.feeds) { channel in
+                    Button(catalog.localized(channel.label ?? channel.key)) {
+                      guard channel.key != feed else { return }
+                      chosenFeed = channel.key
+                      restartResults()
+                    }
                   }
+                } label: {
+                  Text(catalog.feeds.first { $0.key == feed }.map { catalog.localized($0.label ?? $0.key) } ?? tr("全部站点"))
                 }
-              } label: {
-                Text(catalog.feeds.first { $0.key == feed }.map { catalog.localized($0.label ?? $0.key) } ?? tr("全部站点"))
               }
-            }
-            if startingLink == nil && (!definitions.isEmpty || !commonRules.isEmpty) { Button(tr("筛选")) { showFilters = true } }
-            if site.random && startingTag == nil && startingLink == nil {
-              Button(tr(randomRequest == nil ? "随机一部" : "取消")) {
-                randomError = nil
-                randomRequest = randomRequest == nil ? UUID() : nil
-              }
-              .task(id: randomRequest) {
-                guard randomRequest != nil else { return }
-                do {
-                  let reference = try await randomPrompt.perform { ticket in
-                    try await session.randomReference(library, site: site, confirmation: ticket)
-                  }
-                  let target = try await randomPrompt.perform { ticket in
-                    try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
-                  }
-                  try Task.checkCancellation()
-                  randomRequest = nil
-                  randomTarget = target
-                } catch {
-                  if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
+              if startingLink == nil && (!definitions.isEmpty || !commonRules.isEmpty) { Button(tr("筛选")) { showFilters = true } }
+              if site.random && startingTag == nil && startingLink == nil {
+                Button(tr(randomRequest == nil ? "随机一部" : "取消")) {
+                  randomError = nil
+                  randomRequest = randomRequest == nil ? UUID() : nil
                 }
-              }.siteConfirmation(randomPrompt, tr: tr)
-            }
+                .task(id: randomRequest) {
+                  guard randomRequest != nil else { return }
+                  do {
+                    let reference = try await randomPrompt.perform { ticket in
+                      try await session.randomReference(library, site: site, confirmation: ticket)
+                    }
+                    let target = try await randomPrompt.perform { ticket in
+                      try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
+                    }
+                    try Task.checkCancellation()
+                    randomRequest = nil
+                    randomTarget = target
+                  } catch {
+                    if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
+                  }
+                }.siteConfirmation(randomPrompt, tr: tr)
+              }
+            }.padding(.horizontal)
           }
-          if let randomError { Text(tr(randomError)).font(.caption) }
+          if let randomError { Text(tr(randomError)).font(.caption).padding(.horizontal) }
           List {
             ForEach(works) { item in
               let title = RemoteText(original: item.title, dictionary: nil, session: session, library: library, locale: locale, page: translationPage)
@@ -523,6 +528,7 @@ enum InstalledSources {
             if let problem {
               Text(tr(problem))
               if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
+              else { Button(tr("站点设置")) { showLogin = true } }
               Button(tr("重试")) { attempt += 1 }
             } else if loading {
               ProgressView()
@@ -1103,9 +1109,12 @@ private enum DetailDestination: Hashable, Identifiable {
           } catch { if !Task.isCancelled { imageFailed = true } }
         }
       } else if let problem {
-        Text(tr(problem))
-              if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
-        Button(tr("重试")) { attempt += 1 }
+        VStack(spacing: 12) {
+          Text(tr(problem))
+          if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
+          else { Button(tr("站点设置")) { showLogin = true } }
+          Button(tr("重试")) { attempt += 1 }
+        }.padding()
       } else {
         ProgressView()
       }

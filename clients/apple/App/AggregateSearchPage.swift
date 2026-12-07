@@ -48,14 +48,14 @@ import SwiftUI
               if group != nil { group = nil } else { back() }
             }
             if let group, let row = rows.first(where: { $0.id == group }) {
-              Text(row.site.name ?? row.id).font(.headline)
+              Text(row.site.name ?? row.id).font(.headline).lineLimit(1)
             } else {
               TextField(tr("搜索"), text: $query).onSubmit { submit() }
                 .accessibilityIdentifier("aggregate-keyword")
               Button(tr("搜索")) { submit() }.accessibilityIdentifier("aggregate-submit").disabled(scope == nil)
               if category == nil { Button(tr("站点")) { excluded = scope?.excluded ?? []; choosing = true }.disabled(scope == nil) }
             }
-          }.padding(.horizontal)
+          }.padding(.horizontal).padding(.top, 4)
           if group == nil && !metadataOnly {
             HStack {
               if #available(iOS 16.0, macOS 13.0, *) {

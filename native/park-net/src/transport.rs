@@ -211,6 +211,21 @@ impl Transport {
         if session.purpose() != crate::Purpose::Media {
             return Err(Error::Blocked);
         }
+        // Carry site-configured User-Agent / Referer / Origin into media requests when not provided by the plugin.
+        if !request.headers.contains_key(header::USER_AGENT) {
+            if let Some(ua) = session.request_headers.get(header::USER_AGENT) {
+                request.headers.insert(header::USER_AGENT, ua.clone());
+            } else if let Some(ua) = session.verified_agent(&request.url)? {
+                request.headers.insert(header::USER_AGENT, ua);
+            }
+        }
+        for name in [header::REFERER, header::ORIGIN, header::ACCEPT_LANGUAGE] {
+            if !request.headers.contains_key(&name) {
+                if let Some(val) = session.request_headers.get(&name) {
+                    request.headers.insert(name, val.clone());
+                }
+            }
+        }
         // Some media CDNs require a client identifier even for anonymous reads.
         request
             .headers
@@ -343,11 +358,25 @@ impl Transport {
                         headers.insert(header::USER_AGENT, agent);
                     }
                 }
+            } else if original_chain && declared && public_https(url) && session.purpose() == crate::Purpose::Media {
+                for (k, v) in &session.request_headers {
+                    if !matches!(k.as_str(), "cookie" | "authorization" | "proxy-authorization") {
+                        headers.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
             }
             let authority = &url[Position::BeforeHost..Position::AfterPort];
             headers.insert(header::HOST, authority.parse().map_err(|_| Error::Blocked)?);
             if !external_read && !headers.contains_key(header::COOKIE) {
-                let value = session.header(url, epoch)?;
+                let value = if session.purpose() == crate::Purpose::Media {
+                    if original_chain && declared && public_https(url) {
+                        session.media_cookie_header(url, epoch)?
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    session.header(url, epoch)?
+                };
                 if !value.is_empty() {
                     headers.insert(header::COOKIE, value.parse().map_err(|_| Error::Blocked)?);
                 }

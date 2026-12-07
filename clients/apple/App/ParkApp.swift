@@ -474,32 +474,28 @@ private enum LibraryDestination {
     #endif
 
     var body: some View {
-        GeometryReader { geometry in
-            let fitsColumns = geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740)
+        Group {
             #if os(iOS)
-            let wide = UIDevice.current.userInterfaceIdiom == .pad && fitsColumns
-            #else
-            let wide = fitsColumns
-            #endif
-            if wide {
-                HStack(spacing: 0) {
-                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
-                        List {
-                            ForEach(labels.indices, id: \.self) { index in
-                                Button { choose(index) } label: { rootLabel(index) }
-                                    .accessibilityAddTraits(group == index ? [.isSelected] : [])
-                            }
-                        }.listStyle(.sidebar).frame(width: 180)
-                        Divider()
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                GeometryReader { geometry in
+                    if geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740) {
+                        wideLayout(geometry)
+                    } else {
+                        compact
                     }
-                    VStack(alignment: .leading) {
-                        if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
-                        section(group)
-                    }.frame(width: min(360, geometry.size.width * 0.36))
-                    Divider()
-                    detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else { compact }
+            } else {
+                compact
+            }
+            #else
+            GeometryReader { geometry in
+                if geometry.size.width >= (textSize.isAccessibilityCategory ? 1024 : 740) {
+                    wideLayout(geometry)
+                } else {
+                    compact
+                }
+            }
+            #endif
         }
         .environmentObject(siteDisplayOrder)
         .sheet(item: $presentedHistory) { scope in
@@ -573,29 +569,70 @@ private enum LibraryDestination {
         }.pickerStyle(.segmented).labelsHidden().padding()
     }
 
+    @ViewBuilder private func wideLayout(_ geometry: GeometryProxy) -> some View {
+        HStack(spacing: 0) {
+            if geometry.size.width >= (textSize.isAccessibilityCategory ? 1280 : 1000) {
+                List {
+                    ForEach(labels.indices, id: \.self) { index in
+                        Button { choose(index) } label: { rootLabel(index) }
+                            .accessibilityAddTraits(group == index ? [.isSelected] : [])
+                    }
+                }.listStyle(.sidebar).frame(width: 180)
+                Divider()
+            }
+            VStack(alignment: .leading) {
+                if geometry.size.width < (textSize.isAccessibilityCategory ? 1280 : 1000) { sectionPicker }
+                section(group)
+            }.frame(width: min(360, geometry.size.width * 0.36))
+            Divider()
+            detail(showBack: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     @ViewBuilder private var compact: some View {
         #if os(iOS)
-        NavigationView {
-            ZStack {
-                NavigationLink(isActive: Binding(
+        if #available(iOS 16.0, *) {
+            NavigationStack {
+                TabView(selection: selection) {
+                    ForEach(labels.indices, id: \.self) { index in
+                        section(index).tabItem { rootLabel(index) }.tag(index)
+                    }
+                }
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: Binding(
                     get: { destination != nil },
                     set: { presented in if !presented { leaveChapter() } }
                 )) {
                     if case .chapter? = destination {
                         detail(showBack: false)
                     } else {
-                        detail(showBack: true).navigationBarHidden(true)
-                    }
-                } label: { EmptyView() }
-                .accessibilityHidden(true)
-                TabView(selection: selection) {
-                    ForEach(labels.indices, id: \.self) { index in
-                        section(index).tabItem { rootLabel(index) }.tag(index)
+                        detail(showBack: true).toolbar(.hidden, for: .navigationBar)
                     }
                 }
             }
-            .navigationBarHidden(true)
-        }.navigationViewStyle(.stack)
+        } else {
+            NavigationView {
+                ZStack {
+                    NavigationLink(isActive: Binding(
+                        get: { destination != nil },
+                        set: { presented in if !presented { leaveChapter() } }
+                    )) {
+                        if case .chapter? = destination {
+                            detail(showBack: false)
+                        } else {
+                            detail(showBack: true).navigationBarHidden(true)
+                        }
+                    } label: { EmptyView() }
+                    .accessibilityHidden(true)
+                    TabView(selection: selection) {
+                        ForEach(labels.indices, id: \.self) { index in
+                            section(index).tabItem { rootLabel(index) }.tag(index)
+                        }
+                    }
+                }
+                .navigationBarHidden(true)
+            }.navigationViewStyle(.stack)
+        }
         #else
         if destination != nil { detail(showBack: true) }
         else { VStack(alignment: .leading) { sectionPicker; section(group) } }

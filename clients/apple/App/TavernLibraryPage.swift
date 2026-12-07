@@ -197,83 +197,91 @@ private struct TavernTarget: Identifiable {
         return (fields["entries"] as? [String: Any] ?? [:]).sorted { $0.key < $1.key }
             .compactMap { key, value in (value as? [String: Any]).map { (key, $0) } }
     }
-    var body: some View {
-        NavigationView {
-            Form {
-                if let error = draft.failure { Text(tr(error)).foregroundColor(.red) }
-                if draft.recovered && draft.previewBase == nil {
-                    Section {
-                        Text(tr("已恢复编辑草稿"))
-                        Button(tr("删除"), role: .destructive) { discard = true }
+    @ViewBuilder private var editorForm: some View {
+        Form {
+            if let error = draft.failure { Text(tr(error)).foregroundColor(.red) }
+            if draft.recovered && draft.previewBase == nil {
+                Section {
+                    Text(tr("已恢复编辑草稿"))
+                    Button(tr("删除"), role: .destructive) { discard = true }
+                }
+            }
+            TextField(tr("名称"), text: bound(fields["name"] as? String ?? "", ["name"])).accessibilityIdentifier("tavern-name")
+            if card {
+                TextField(tr("描述"), text: bound(fields["description"] as? String ?? "", ["description"])).accessibilityIdentifier("tavern-description")
+                TextField(tr("开场白"), text: bound(fields["first_mes"] as? String ?? "", ["first_mes"])).accessibilityIdentifier("tavern-greeting")
+                Section(tr("其他开场白")) {
+                    let greetings = fields["alternate_greetings"] as? [String] ?? []
+                    ForEach(greetings.indices, id: \.self) { index in
+                        let label = tr("开场白") + " " + String(index + 2)
+                        HStack {
+                            TextField(label, text: bound(greetings[index], ["alternate_greetings", String(index)]))
+                            Button(tr("移除"), role: .destructive) {
+                                draft.remove(path: prefix + ["alternate_greetings", String(index)])
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                    Button(tr("新增")) {
+                        if fields["alternate_greetings"] is [Any] {
+                            draft.change(path: prefix + ["alternate_greetings", "-"], value: "")
+                        } else { draft.change(path: prefix + ["alternate_greetings"], value: [""]) }
                     }
                 }
-                TextField(tr("名称"), text: bound(fields["name"] as? String ?? "", ["name"])).accessibilityIdentifier("tavern-name")
-                if card {
-                    TextField(tr("描述"), text: bound(fields["description"] as? String ?? "", ["description"])).accessibilityIdentifier("tavern-description")
-                    TextField(tr("开场白"), text: bound(fields["first_mes"] as? String ?? "", ["first_mes"])).accessibilityIdentifier("tavern-greeting")
-                    Section(tr("其他开场白")) {
-                        let greetings = fields["alternate_greetings"] as? [String] ?? []
-                        ForEach(greetings.indices, id: \.self) { index in
-                            let label = tr("开场白") + " " + String(index + 2)
-                            HStack {
-                                TextField(label, text: bound(greetings[index], ["alternate_greetings", String(index)]))
-                                Button(tr("移除"), role: .destructive) {
-                                    draft.remove(path: prefix + ["alternate_greetings", String(index)])
-                                }.buttonStyle(.borderless)
-                            }
-                        }
-                        Button(tr("新增")) {
-                            if fields["alternate_greetings"] is [Any] {
-                                draft.change(path: prefix + ["alternate_greetings", "-"], value: "")
-                            } else { draft.change(path: prefix + ["alternate_greetings"], value: [""]) }
-                        }
+            } else {
+                Section(tr("世界书词条")) {
+                    ForEach(entries, id: \.0) { key, entry in
+                        TextField(tr("世界书词条"), text: bound(entry["content"] as? String ?? "", ["entries",key,"content"])).accessibilityIdentifier("tavern-entry-" + key)
+                        Button(tr("移除"), role: .destructive) { draft.remove(path: prefix + ["entries",key]) }
                     }
-                } else {
-                    Section(tr("世界书词条")) {
-                        ForEach(entries, id: \.0) { key, entry in
-                            TextField(tr("世界书词条"), text: bound(entry["content"] as? String ?? "", ["entries",key,"content"])).accessibilityIdentifier("tavern-entry-" + key)
-                            Button(tr("移除"), role: .destructive) { draft.remove(path: prefix + ["entries",key]) }
-                        }
-                        Button(tr("新世界书词条")) {
-                            let entry: [String: Any] = ["keys": [], "content": "", "enabled": true]
-                            if let map = fields["entries"] as? [String: Any] {
-                                var i = 0
-                                while map[String(i)] != nil { i += 1 }
-                                draft.change(path: prefix + ["entries",String(i)], value: entry)
-                            } else if fields["entries"] is [Any] {
-                                draft.change(path: prefix + ["entries","-"], value: entry)
-                            } else { draft.change(path: prefix + ["entries"], value: [entry]) }
-                        }
-                    }
-                }
-                if let uid = draft.target.uid, draft.previewBase == nil {
-                    Section {
-                        Button(tr("另存为副本")) { action { try await draft.save(copy: true); close() } }
-                        if !draft.incognito {
-                            Button(tr("文本版本历史")) {
-                                action { try await draft.flush(); selectedRevision = nil; versions = try await draft.session.localTavernVersions(uid: uid) }
-                            }
-                        }
+                    Button(tr("新世界书词条")) {
+                        let entry: [String: Any] = ["keys": [], "content": "", "enabled": true]
+                        if let map = fields["entries"] as? [String: Any] {
+                            var i = 0
+                            while map[String(i)] != nil { i += 1 }
+                            draft.change(path: prefix + ["entries",String(i)], value: entry)
+                        } else if fields["entries"] is [Any] {
+                            draft.change(path: prefix + ["entries","-"], value: entry)
+                        } else { draft.change(path: prefix + ["entries"], value: [entry]) }
                     }
                 }
             }
-            .disabled(busy)
-            .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(tr("返回")) {
-                        if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
-                        else { action { try await draft.flush(); close() } }
-                    }.disabled(busy)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(tr("保存")) { action { try await draft.save(copy: false); close() } }.disabled(busy)
+            if let uid = draft.target.uid, draft.previewBase == nil {
+                Section {
+                    Button(tr("另存为副本")) { action { try await draft.save(copy: true); close() } }
+                    if !draft.incognito {
+                        Button(tr("文本版本历史")) {
+                            action { try await draft.flush(); selectedRevision = nil; versions = try await draft.session.localTavernVersions(uid: uid) }
+                        }
+                    }
                 }
             }
         }
-        #if os(iOS)
-        .navigationViewStyle(.stack)
-        #endif
+        .disabled(busy)
+        .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button(tr("返回")) {
+                    if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
+                    else { action { try await draft.flush(); close() } }
+                }.disabled(busy)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(tr("保存")) { action { try await draft.save(copy: false); close() } }.disabled(busy)
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if #available(iOS 16.0, macOS 13.0, *) {
+                NavigationStack { editorForm }
+            } else {
+                NavigationView { editorForm }
+                #if os(iOS)
+                .navigationViewStyle(.stack)
+                #endif
+            }
+        }
         .interactiveDismissDisabled(busy || draft.pending || draft.previewBase != nil || draft.failure != nil)
         .alert(tr("丢弃编辑草稿？"), isPresented: $discard) {
             Button(tr("取消"), role: .cancel) {}

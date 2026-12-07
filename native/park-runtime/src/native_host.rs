@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 use url::Url;
 
-pub(crate) fn site_headers(settings: &Value) -> Result<HeaderMap, Error> {
+pub fn site_headers(settings: &Value) -> Result<HeaderMap, Error> {
     let mut headers = HeaderMap::new();
     let raw = settings["siteRequestHeaders"].as_str().unwrap_or("").trim();
     if !raw.is_empty() {

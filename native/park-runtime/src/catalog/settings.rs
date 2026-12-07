@@ -48,18 +48,20 @@ impl SourceCatalog {
             match name {
                 "siteCookieImport" => {
                     let text = value.as_str().ok_or(Error::Config)?;
-                    let domains = park_storage::cookies::declared_domains(&manifest);
-                    let target = [&manifest["homepage"], &manifest["media"]["origin"]]
-                        .into_iter()
-                        .filter_map(|value| url::Url::parse(value.as_str()?).ok())
-                        .find(|url| {
-                            park_net::public_https(url)
-                                && park_net::authorize(url, &domains).is_ok()
-                        })
-                        .ok_or(Error::Config)?;
-                    self.sessions
-                        .partition(key, park_net::Purpose::Source)?
-                        .import_cookie_header(&target, &domains, text)?;
+                    if !text.trim().is_empty() {
+                        let domains = park_storage::cookies::declared_domains(&manifest);
+                        let target = [&manifest["homepage"], &manifest["media"]["origin"]]
+                            .into_iter()
+                            .filter_map(|value| url::Url::parse(value.as_str()?).ok())
+                            .find(|url| {
+                                park_net::public_https(url)
+                                    && park_net::authorize(url, &domains).is_ok()
+                            })
+                            .ok_or(Error::Config)?;
+                        self.sessions
+                            .partition(key, park_net::Purpose::Source)?
+                            .import_cookie_header(&target, &domains, text)?;
+                    }
                 }
                 "siteUserAgent" | "siteRequestHeaders" => {
                     let mut settings = state.snapshot()["settings"].clone();
@@ -84,6 +86,15 @@ impl SourceCatalog {
                     values.insert(name.to_owned(), value.clone());
                 }
             }
+        }
+        if options.iter().any(|o| o["key"] == "siteCookieImport")
+            && self
+                .sessions
+                .partition(key, park_net::Purpose::Source)
+                .is_ok_and(|s| s.has_cookies().unwrap_or(false))
+            && !configured.contains(&"siteCookieImport")
+        {
+            configured.push("siteCookieImport");
         }
         Ok(json!({"values":values,"configured":configured}))
     }

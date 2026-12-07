@@ -58,7 +58,7 @@ fn host_lines(
         return Err(SourceFailure::Unsupported);
     }
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
-    let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
+    let host = RouteHost::open(None, cache_directory, sessions, proxy, system_roots)?;
     let live = manifest["type"] == "video" && manifest["category"] == "live";
     if episode.is_some() && live { return Err(SourceFailure::Unsupported); }
     host.lines(source, &manifest, &entries, live, episode, request)

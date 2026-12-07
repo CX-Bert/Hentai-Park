@@ -105,6 +105,40 @@ impl SiteWindow {
         self.finish(url, cookies, Some(ua))
     }
 
+    pub fn import_manual(
+        &self,
+        url: &Url,
+        cookie_header: &str,
+        user_agent: Option<&str>,
+    ) -> Result<(), Error> {
+        if !self.login || !self.allowed(url) {
+            return Err(Error::Blocked);
+        }
+        let agent = match user_agent.map(str::trim).filter(|ua| !ua.is_empty()) {
+            Some(ua) => {
+                if ua.len() > 1024 || !ua.bytes().all(|b| (32..127).contains(&b)) {
+                    return Err(Error::Blocked);
+                }
+                Some(http::HeaderValue::from_str(ua).map_err(|_| Error::Blocked)?)
+            }
+            None => None,
+        };
+        let cookies = cookie_header.trim();
+        if !cookies.is_empty() {
+            self.session.import_cookie_header(url, &self.domains, cookies)?;
+        } else if agent.is_none() {
+            return Err(Error::Blocked);
+        }
+        if let Some(agent) = agent {
+            let mut state = self.session.lock()?;
+            if !self.active() {
+                return Err(Error::Cancelled);
+            }
+            state.verified_agents.insert(url.origin(), agent);
+        }
+        Ok(())
+    }
+
     fn finish(&self, url: &Url, cookies: &[String], agent: Option<http::HeaderValue>) -> Result<(),Error> {
         if !self.login || !self.allowed(url) || cookies.len()>1024 {return Err(Error::Blocked);}
         let mut snapshot=self.snapshot.lock().map_err(|_|Error::Storage)?;
@@ -153,6 +187,7 @@ impl SiteWindow {
 #[derive(Clone)]
 pub struct Session {
     part: Arc<Mutex<Partition>>,
+    media_cookie_source: Option<Arc<Mutex<Partition>>>,
     pub(crate) purpose: Purpose,
     pub(crate) request_headers: HeaderMap,
 }
@@ -163,11 +198,55 @@ impl Session {
         Ok(SiteWindow {session:self.clone(),domains,epoch:state.generation.clone(),login,snapshot:Mutex::new(state.jar.clone())})
     }
     pub(crate) fn verified_agent(&self, url: &Url) -> Result<Option<http::HeaderValue>, Error> {
-        Ok(self.lock()?.verified_agents.get(&url.origin()).cloned())
+        if let Some(agent) = self.lock()?.verified_agents.get(&url.origin()).cloned() {
+            return Ok(Some(agent));
+        }
+        if let Some(source) = &self.media_cookie_source {
+            let state = source.lock().map_err(|_| Error::Storage)?;
+            if let Some(agent) = state.verified_agents.get(&url.origin()).cloned() {
+                return Ok(Some(agent));
+            }
+            if let Some(agent) = state.verified_agents.values().next().cloned() {
+                return Ok(Some(agent));
+            }
+        }
+        Ok(None)
     }
     pub fn with_request_headers(mut self, headers: HeaderMap) -> Self {
         self.request_headers = headers;
         self
+    }
+    pub fn with_media_cookie_source(mut self, source: &Session) -> Self {
+        if self.purpose == Purpose::Media && source.purpose.credentials() {
+            self.media_cookie_source = Some(source.part.clone());
+        }
+        self
+    }
+    pub fn has_cookies(&self) -> Result<bool, Error> {
+        Ok(self.lock()?.jar.iter_unexpired().next().is_some())
+    }
+    pub(crate) fn media_cookie_header(&self, url: &Url, epoch: &CancellationToken) -> Result<String, Error> {
+        if self.purpose != Purpose::Media {
+            return Ok(String::new());
+        }
+        let Some(source) = &self.media_cookie_source else {
+            return Ok(String::new());
+        };
+        let mut state = source.lock().map_err(|_| Error::Storage)?;
+        if state.reload {
+            state.jar = crate::jar::load(state.directory.as_ref().ok_or(Error::Storage)?)?;
+            state.reload = false;
+        }
+        if epoch.is_cancelled() || state.generation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let mut values = state.jar.matches(url);
+        values.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.as_ref().len()));
+        Ok(values
+            .iter()
+            .map(|c| format!("{}={}", c.name(), c.value()))
+            .collect::<Vec<_>>()
+            .join("; "))
     }
 
     /// 用户粘贴的是 Cookie 请求头。只合并当前 HTTPS 主机的根路径条目。
@@ -181,26 +260,34 @@ impl Session {
         if !self.purpose.credentials()
             || !crate::public_https(url)
             || text.len() > 16384
-            || text.chars().any(char::is_control)
+            || text.chars().any(|c| c.is_control() && c != '\r' && c != '\n')
         {
             return Err(Error::Blocked);
         }
-        let mut state = self.lock()?;
-        let mut next = state.jar.clone();
-        let mut names = std::collections::HashSet::new();
-        let text = text.trim();
+        let normalized = text.replace(['\r', '\n'], ";");
+        let text = normalized.trim();
         let text = text
             .get(..7)
             .filter(|p| p.eq_ignore_ascii_case("cookie:"))
             .map_or(text, |_| &text[7..]);
+        let mut state = self.lock()?;
+        let mut next = state.jar.clone();
+        let mut names = std::collections::HashSet::new();
         for pair in text.split(';') {
-            let (name, value) = pair.trim().split_once('=').ok_or(Error::Blocked)?;
-            if http::HeaderName::from_bytes(name.as_bytes()).is_err()
+            let pair = pair.trim();
+            if pair.is_empty() {
+                continue;
+            }
+            let (name, value) = pair.split_once('=').ok_or(Error::Blocked)?;
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty()
+                || http::HeaderName::from_bytes(name.as_bytes()).is_err()
                 || !names.insert(name)
                 || names.len() > 128
                 || value
                     .bytes()
-                    .any(|b| !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b',' | b'\\'))
+                    .any(|b| !(0x20..=0x7e).contains(&b) || b == b';')
             {
                 return Err(Error::Blocked);
             }
@@ -209,6 +296,9 @@ impl Session {
                 .path("/")
                 .build();
             next.insert_raw(&cookie, url).map_err(|_| Error::Blocked)?;
+        }
+        if names.is_empty() {
+            return Err(Error::Blocked);
         }
         state.commit(next)
     }
@@ -478,6 +568,7 @@ impl Sessions {
         };
         let session = Session {
             request_headers: HeaderMap::new(),
+            media_cookie_source: None,
             part: Arc::new(Mutex::new(Partition {
                 verified_agents: HashMap::new(),
                 checkpoint: None,

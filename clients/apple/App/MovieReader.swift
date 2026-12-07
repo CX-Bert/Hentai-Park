@@ -23,6 +23,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   private var preparingAsset: AVURLAsset?
   private var preparingPlayer: AVPlayer?
   private var statusObservation: NSKeyValueObservation?
+  private var itemStatusObservation: NSKeyValueObservation?
+  private var pendingInitialSeek: Int64?
   private var identity = UUID()
   private var bundleKey: ChapterKey?
   private var key: ChapterKey?
@@ -93,42 +95,64 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       guard let url = URL(string: route.localUrl()), url.host == "127.0.0.1" else {
         throw CocoaError(.fileReadCorruptFile)
       }
+      let isHLS = url.pathExtension.lowercased() == "m3u8" || url.absoluteString.lowercased().contains(".m3u8")
       let policy: AVAssetReferenceRestrictions =
-        url.pathExtension == "m3u8"
+        isHLS
         ? [.forbidCrossSiteReference, .forbidRemoteReferenceToLocal, .forbidLocalReferenceToRemote]
         : .forbidAll
       let asset = AVURLAsset(
         url: url, options: [AVURLAssetReferenceRestrictionsKey: NSNumber(value: policy.rawValue)])
       preparingAsset = asset
-      let time = try await asset.load(.duration)
-      try Task.checkCancellation()
-      guard identity == generation else { throw CancellationError() }
-      let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+      let item = AVPlayerItem(asset: asset)
+      let player = AVPlayer(playerItem: item)
       preparingPlayer = player
-      let end = playbackSeconds(time.seconds).flatMap { $0 > 0 ? $0 : nil }
-      let start = min(end ?? Int64.max, max(0, previous?.positionSeconds ?? 0))
-      if start > 0 {
-        let reached: Bool = await withCheckedContinuation { done in
-          player.seek(
-            to: CMTime(value: start, timescale: 1), toleranceBefore: .zero, toleranceAfter: .zero
-          ) {
-            done.resume(returning: $0)
-          }
-        }
-        guard reached else { throw CancellationError() }
-      }
       try Task.checkCancellation()
       guard identity == generation else { throw CancellationError() }
+      let savedStart = max(0, previous?.positionSeconds ?? 0)
       self.session = session
       self.route = route
       self.key = recording == nil ? key : nil
       self.bundleKey = bundle
       self.title = title
-      self.duration = end
+      self.duration = nil
       self.savedDuration = previous.flatMap { $0.durationSeconds > 0 ? $0.durationSeconds : nil }
       self.stamp = previous?.positionUpdatedMs ?? 0
-      self.lastPosition = start
+      self.pendingInitialSeek = savedStart > 0 ? savedStart : nil
+      self.lastPosition = savedStart > 0 ? savedStart : 0
       self.player = player
+      itemStatusObservation = item.observe(\.status, options: [.initial, .new]) {
+        [weak self] item, _ in
+        Task { @MainActor [weak self, weak item, weak player] in
+          guard let self, let item, let player, self.player === player,
+                item === player.currentItem else { return }
+          switch item.status {
+          case .readyToPlay:
+            let end = playbackSeconds(item.duration.seconds).flatMap { $0 > 0 ? $0 : nil }
+            self.duration = end
+            if let requested = self.pendingInitialSeek {
+              self.pendingInitialSeek = nil
+              let target = min(end ?? Int64.max, requested)
+              if target > 0 {
+                player.seek(
+                  to: CMTime(value: target, timescale: 1),
+                  toleranceBefore: .zero,
+                  toleranceAfter: .zero
+                ) { [weak self] _ in
+                  Task { @MainActor [weak self] in
+                    guard let self, self.player === player else { return }
+                    self.lastPosition = target
+                  }
+                }
+              }
+            }
+          case .failed:
+            self.interrupt()
+            self.failed = true
+          default:
+            break
+          }
+        }
+      }
       statusObservation = player.observe(\.timeControlStatus, options: [.new]) {
         [weak self] player, _ in
         Task { @MainActor [weak self, weak player] in
@@ -155,7 +179,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
 
   @discardableResult
   func checkpoint() -> Task<Bool, Never>? {
-    guard let player, let session, let key, !incognito else { return nil }
+    guard pendingInitialSeek == nil, let player, let session, let key, !incognito else { return nil }
     if let current = player.currentItem, let measured = playbackSeconds(current.duration.seconds), measured > 0 {
       duration = measured
     }
@@ -240,6 +264,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     identity = UUID()
     statusObservation?.invalidate()
     statusObservation = nil
+    itemStatusObservation?.invalidate()
+    itemStatusObservation = nil
+    pendingInitialSeek = nil
     cancelPreparation()
     player?.replaceCurrentItem(with: nil)
     player = nil

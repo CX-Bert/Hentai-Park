@@ -215,10 +215,7 @@ impl ChapterJob<'_> {
     fn media(&self, line: &VideoSource, name: &str, playlist: bool) -> Result<(PathBuf, u64)> {
         let dir = self.write(|dir| Ok(dir.to_owned()))?;
         let host = &self.service.routes;
-        let session = host
-            .sessions
-            .partition(self.source, Purpose::Media)
-            .map_err(|_| SourceFailure::Storage)?;
+        let session = host.media_session(self.source)?;
         let token = self.request.cancelled.child_token();
         let part = host.runtime.block_on(async {
             let save = park_media::download::save(

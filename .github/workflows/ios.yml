@@ -1,5 +1,18 @@
 name: Apple builds
 on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'clients/apple/**'
+      - 'native/**'
+      - 'Cargo.*'
+      - 'assets/**'
+      - 'pubspec.*'
+      - 'tools/build_apple_core.py'
+      - 'tools/package_apple.sh'
+      - 'tools/platform_build.mjs'
+      - '.github/workflows/build.yml'
+      - '.github/workflows/ios.yml'
   pull_request:
     paths:
       - 'clients/apple/**'

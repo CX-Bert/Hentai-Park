@@ -34,4 +34,4 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      matrix: '{"include":[{"platform":"apple","os":"macos-15","arch":"universal"}]}'
+      matrix: '{"include":[{"platform":"apple","os":"macos-14","arch":"universal"}]}'

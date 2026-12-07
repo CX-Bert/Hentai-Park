@@ -1,0 +1,87 @@
+name: iOS device IPA only
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ios-device.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-device-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    defaults:
+      run: {shell: bash}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: clients/web/.nvmrc
+      - name: Build iOS arm64 core and bindings
+        run: |
+          rustup target add aarch64-apple-ios
+          npm install --global pnpm@10.33.2
+          pnpm --dir clients/web install --frozen-lockfile
+          python3 - <<'PY'
+          import os, shutil, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path('tools').resolve()))
+          import build_apple_core as bac
+
+          root = bac.ROOT
+          apple = bac.APPLE
+          cargo = bac.CARGO
+          gen = apple / 'Generated'
+          if gen.exists():
+              shutil.rmtree(gen)
+          gen.mkdir(parents=True)
+
+          bac.source_resources(gen / 'ParkSources')
+          (gen / 'BuildVersion.xcconfig').write_text(bac.apple_identity(), encoding='utf8', newline='\n')
+
+          target = 'aarch64-apple-ios'
+          sysroot = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+          common = dict(os.environ, CARGO_TARGET_DIR=str(cargo), IPHONEOS_DEPLOYMENT_TARGET='15.0',
+                        MACOSX_DEPLOYMENT_TARGET='12.0')
+          bac.run('cargo', 'build', '--locked', '--release', '-p', 'park-ffi', '--target', target,
+                  env=dict(common, SDKROOT=sysroot))
+
+          output = cargo / target / 'release'
+          stage = root / 'build/ios-device-stage'
+          if stage.exists():
+              shutil.rmtree(stage)
+          bindings = stage / 'bindings'
+          headers = stage / 'headers'
+          headers.mkdir(parents=True)
+          bac.run('cargo', 'run', '--locked', '-p', 'park-bindgen', '--', 'generate',
+                  output / 'libpark_ffi.dylib', '--language', 'swift', '--out-dir', bindings,
+                  '--no-format', env=common)
+          shutil.copyfile(bindings / 'park_ffiFFI.h', headers / 'park_ffiFFI.h')
+          shutil.copyfile(bindings / 'park_ffiFFI.modulemap', headers / 'module.modulemap')
+          shutil.copyfile(bindings / 'park_ffi.swift', apple / 'Sources/ParkCore/park_ffi.swift')
+          bac.run('xcodebuild', '-create-xcframework',
+                  '-library', output / 'libpark_ffi.a', '-headers', headers,
+                  '-output', gen / 'park_ffiFFI.xcframework')
+          PY
+      - name: Build and package iOS IPA
+        run: |
+          set -euo pipefail
+          out="$PWD/test"
+          derived="$out/apple-derived"
+          mkdir -p "$out/distribution" "$out/apple-payload/Payload"
+          xcodebuild -project clients/apple/Park.xcodeproj -scheme HentaiPark -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
+          ios="$derived/Build/Products/Release-iphoneos/HentaiPark.app"
+          lipo "$ios/HentaiPark" -verify_arch arm64
+          ditto "$ios" "$out/apple-payload/Payload/HentaiPark.app"
+          ditto -c -k --keepParent "$out/apple-payload/Payload" "$out/distribution/鸡你太美.ipa"
+          (cd "$out/distribution" && shasum -a 256 "鸡你太美.ipa" > "鸡你太美.ipa.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-device-ipa
+          path: test/distribution/*
+          if-no-files-found: error
+          retention-days: 7
